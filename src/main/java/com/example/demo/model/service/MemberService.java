@@ -87,6 +87,9 @@ private CommentRepository commentRepository;
         return memberRepository.findAll(Sort.by("id"));
     }
 
+
+    
+
     public Member changeRole(Long id, String role) { // 권한 변경
         if (!ROLES.contains(role)) { // 허용된 권한만
             throw new IllegalArgumentException("허용되지 않는 권한입니다 : " + role);

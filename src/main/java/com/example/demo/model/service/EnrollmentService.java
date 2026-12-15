@@ -15,6 +15,9 @@ import com.example.demo.model.repository.PostRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import com.example.demo.model.dto.Notification;
 import com.example.demo.model.dto.SeatMessage;
+import org.springframework.dao.DataIntegrityViolationException;
+import java.util.Set;
+import java.util.TreeSet;
 
 
 @Service // [11주차] 단계 4 : 신청 서비스
@@ -37,8 +40,7 @@ public class EnrollmentService {
         return enrollmentRepository.findByMember_UsernameOrderByIdDesc(username);
     }
 
-    // 단계 4 & 5 : 바구니의 모집글을 한 번에 신청 확정
-    @Transactional // 단계 5 : 하나라도 실패하면 모두 취소 (롤백)
+    @Transactional
     public int confirm(String username, Collection<Long> postIds) {
         if (postIds.isEmpty()) {
             throw new IllegalStateException("바구니가 비어 있습니다.");
@@ -47,15 +49,22 @@ public class EnrollmentService {
         Member member = memberRepository.findByUsername(username)
                 .orElseThrow(() -> new IllegalStateException("회원이 존재하지 않습니다."));
 
-        for (Long postId : postIds) {
-            Post post = postRepository.findById(postId)
+Set<Long> sortedIds = new TreeSet<>(postIds);
+        for (Long postId : sortedIds) {
+            // [13주차] 단계 3 : findById -> findByIdForUpdate (잠그고 읽는다)
+            Post post = postRepository.findByIdForUpdate(postId)
                     .orElseThrow(() -> new IllegalStateException("삭제된 모집글이 바구니에 있습니다."));
+
+            // [13주차] 단계 1 : API는 화면(담기 버튼)을 거치지 않으므로 서버에서 모집글 여부 재검사
+            if (!post.isRecruit()) {
+                throw new IllegalStateException("모집글이 아닙니다 : " + post.getTitle());
+            }
 
             if (enrollmentRepository.existsByMemberAndPost(member, post)) {
                 throw new IllegalStateException("이미 신청한 모집글입니다 : " + post.getTitle());
             }
 
-            if (post.isFull()) { // 담을 때는 자리가 있었지만, 그사이 마감됐을 수 있음
+            if (post.isFull()) {
                 throw new IllegalStateException("정원이 마감되었습니다 : " + post.getTitle());
             }
 
@@ -64,20 +73,20 @@ public class EnrollmentService {
             enrollment.setPost(post);
             enrollment.setCreatedAt(LocalDateTime.now());
 
-            // ① INSERT 신청 내역
-            enrollmentRepository.save(enrollment);
+            // [13주차] 단계 4 : UNIQUE 위반(동시 중복 신청) 시 500 대신 409 안내 예외로 변환
+            try {
+                enrollmentRepository.save(enrollment); // ① INSERT 신청 내역
+            } catch (DataIntegrityViolationException e) {
+                throw new IllegalStateException("이미 신청한 모집글입니다 : " + post.getTitle());
+            }
 
-            // ② UPDATE 신청 인원 +1 (남은 자리 -1)
+            // ② UPDATE 신청 인원 +1
             post.setAppliedCount(post.getAppliedCount() + 1);
             postRepository.save(post);
 
-            post.setAppliedCount(post.getAppliedCount() + 1);
-            postRepository.save(post);
-
-            // [12주차] 단계 3 : 남은 자리 이벤트 발행 (커밋되면 RealtimeNotifier 가 전송)
+            // [12주차] 실시간 남은 자리 및 개인 알림 이벤트 발행
             eventPublisher.publishEvent(SeatMessage.from(post));
 
-            // [12주차] 단계 4 : 모집글 쓴 사람에게 개인 알림 (내 글에 내가 신청하면 생략)
             String writer = post.getAuthor().getUsername();
             if (!writer.equals(username)) {
                 eventPublisher.publishEvent(new Notification(
@@ -87,15 +96,10 @@ public class EnrollmentService {
                         post.getId()
                 ));
             }
-
-
         }
 
-        
-
-        return postIds.size();
+        return sortedIds.size();
     }
-
 
     // 연습 ① : 신청 취소 (본인 확인 + 변경 감지로 인원 -1 + 내역 삭제)
     @Transactional

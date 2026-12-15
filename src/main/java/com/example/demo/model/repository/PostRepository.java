@@ -8,6 +8,10 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import com.example.demo.model.domain.Member;
 import com.example.demo.model.domain.Post;
+import java.util.Optional;
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
+
 
 @Repository
 public interface PostRepository extends JpaRepository<Post, Long> {
@@ -27,6 +31,11 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 
 
     boolean existsByAuthor(Member author);
+
+    // [13주차] 단계 3 : 비관적 잠금 = SELECT ... FOR UPDATE (먼저 잡은 트랜잭션이 끝날 때까지 대기)
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Post p WHERE p.id = :id")
+    Optional<Post> findByIdForUpdate(@Param("id") Long id);
 
     
 }

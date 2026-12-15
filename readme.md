@@ -520,6 +520,92 @@
 * **게시글 댓글 작성 실시간 알림 (`CommentService.write()`):**
   * `@TransactionalEventListener`가 동작할 수 있도록 `CommentService.write()`에 `@Transactional`을 선언하고, 타인이 내 게시글에 댓글을 등록할 때 게시글 작성자에게 실시간 댓글 알림 발행[cite: 354, 355]
 
+-------------------------------------------------------------------------------------------------------------------------------------------------------
+
+# 13주차 실습: 동시성 제어(비관적 잠금·UNIQUE 제약)와 선착순 신청 API 구현
+
+> **수업명:** 자바웹프로그래밍(2)  
+> **강사:** 최도현  
+> **주요 내용:** 경쟁 상태(Race Condition) 및 교착 상태(Deadlock) 분석, 비관적 잠금(`@Lock(LockModeType.PESSIMISTIC_WRITE)`), 복합 `UNIQUE` 제약 조건 및 `DataIntegrityViolationException` 예외 변환, 잠금 순서 정렬(`TreeSet`)  
+
+---
+
+## 🛠️ 실습 내용 요약
+
+### 1. 선착순 신청 API 구현 및 서버 검증 강화 (`EnrollmentApiController`, `EnrollmentService`, `ApiExceptionHandler`)
+* **선착순 신청 REST API (`POST /api/enrollments?postIds=...`):**
+  * 세션 바구니 없이 요청 파라미터(`postIds`)로 모집글 번호를 직접 전달받아 기존 `EnrollmentService.confirm()` 로직을 재사용
+  * 화면(담기 버튼)을 거치지 않는 직접 API 호출에 대비해 `post.isRecruit()` 모집글 여부를 서버 측에서 재검증
+  * `ApiExceptionHandler`에 `@ExceptionHandler(IllegalStateException.class)`를 추가하여 정원 마감·중복 신청·일반글 요청 시 `409 Conflict` JSON 응답 반환
+
+---
+
+### 2. 비관적 잠금(Pessimistic Lock)을 통한 정원 초과 방지 (`PostRepository`, `EnrollmentService`)
+* **경쟁 상태(Race Condition) 및 갱신 분실 해결:**
+  * 다수 사용자가 동시에 신청 요청을 보낼 때 같은 잔여 인원을 동시에 읽고 통과하는 정원 초과 문제와 교착 상태(Deadlock, 500) 해결
+  * `PostRepository`에 `@Lock(LockModeType.PESSIMISTIC_WRITE)` 및 `@Query("SELECT p FROM Post p WHERE p.id = :id")`를 적용한 `findByIdForUpdate()` (`SELECT ... FOR UPDATE`) 구현
+  * `EnrollmentService.confirm()`에서 모집글 조회 시 `findByIdForUpdate()`를 사용해 선행 트랜잭션이 커밋될 때까지 후행 요청을 순차 대기시켜 정확한 잔여 정원 검증 보장
+
+---
+
+### 3. 복합 `UNIQUE` 제약을 통한 동시 중복 신청 차단 (`Enrollment`, `EnrollmentService`)
+* **스냅숏 읽기 한계 보완 및 DB 최후 방어선 구축:**
+  * MySQL 기본 격리 수준(`REPEATABLE READ`)의 스냅숏 읽기로 인해 동일 사용자가 동시에 여러 번 요청 시 `existsByMemberAndPost()`를 모두 통과하는 중복 신청 문제 해결
+  * `Enrollment` 엔티티의 `@Table`에 `@UniqueConstraint(columnNames = {"member_id", "post_id"})` 복합 유니크 제약 추가
+  * 중복 저장 시 발생하는 `DataIntegrityViolationException`을 포착해 `IllegalStateException`으로 변환·던지기로 트랜잭션 롤백 및 `409 Conflict` 안내 응답 처리
+
+---
+
+### 4. [연습문제] 잠금 순서 통일(`TreeSet`)을 통한 교착 상태(Deadlock) 해결
+* **다중 모집글 역순 신청 시 데드락 방지:**
+  * 여러 모집글을 동시에 신청할 때 요청마다 잠금 순서가 다르면(`F → G` vs `G → F`) 서로의 행 잠금을 기다리며 교착 상태(500)가 발생하는 문제 해결
+  * 전달받은 `postIds`를 `new TreeSet<>(postIds)`로 번호 오름차순 정렬하여 모든 트랜잭션이 동일한 순서로 행 잠금을 획득하도록 개선
+
+
+---
+
+### 2. 기말고사(9~13주차) 대비 및 `README.md` 작성용 핵심 정리
+
+강의 자료 마지막 안내(기말 범위: 9~13주차 이론/실습 코드, 함수 및 내부 파라미터 의미, 이론 용어 및 내부 동작 과정)에 맞춰 `README.md` 하단 **"기말고사 핵심 정리"** 섹션에 바로 넣을 수 있도록 정리한 요약표입니다[cite: 392, 393].
+
+```markdown
+
+## 📚 기말고사(9~13주차) 핵심 개념 및 코드 정리
+
+### 1. 주차별 핵심 방어 장치 및 동작 원리
+
+| 주차 | 핵심 주제 | 해결하려는 문제 | 핵심 코드 / 어노테이션 | 내부 동작 및 파라미터 의미 |
+| :--- | :--- | :--- | :--- | :--- |
+| **9주차** | 게시판 CRUD & 본인 확인 | URL 직접 입력(`/board/2/edit`)으로 타인 글 무단 수정·삭제 | `@ManyToOne(fetch = LAZY)`<br>`SecurityContextHolder`<br>`AccessDeniedException` | • `Post`가 외래 키(`member_id`) 보유<br>• `checkWriter()`에서 로그인 사용자와 작성자 불일치 시 `403` 발생 (삭제는 `isAdmin()` 허용) |
+
+| **10주차** | 페이징, 검색 & 댓글 | 대량 글 로딩 지연, SQL 인젝션, 외래 키 삭제 오류(500) | `PageRequest.of(page, size, sort)`<br>`@Query("... LIKE %:keyword%")`<br>`cascade = CascadeType.REMOVE`<br>`existsByAuthor()` | • `page`는 0부터 시작 (`LIMIT`, `OFFSET` SQL 생성)<br>• `:keyword` 파라미터 바인딩으로 SQL 인젝션 차단<br>• 글 삭제 시 댓글 연쇄 삭제, 글·댓글 보유 회원은 삭제 차단 |
+
+
+| **11주차** | 파일 업로드 & 트랜잭션 | 악성 파일 업로드, 일괄 신청 중 일부만 커밋되는 데이터 불일치 | `MultipartFile`, `UUID`<br>`WebConfig` (`addResourceHandlers`)<br>`@Transactional` | • 확장자·매직 바이트 검증 후 외부 `uploads/` 폴더에 `UUID`명으로 저장<br>• `@Transactional` 내 `RuntimeException` 발생 시 앞선 `INSERT`/`UPDATE` 전부 롤백 |
+
+
+| **12주차** | WebSocket 실시간 알림 | 새로고침 없이 잔여석 동기화, 롤백 시 유령 메시지 전송 | `@EnableWebSocketMessageBroker`<br>`@TransactionalEventListener`<br>`convertAndSend` / `convertAndSendToUser` | • `/topic/seats`는 전체 브로드캐스트, `/user/queue/notifications`는 특정 사용자 전용 전송<br>• `AFTER_COMMIT`(기본) 시점에 실행되어 트랜잭션 롤백 시 메시지 미전송 |
+
+
+| **13주차** | 동시성 제어 & 선착순 | 동시 요청 시 정원 초과(경쟁 상태), 중복 신청, 교착 상태(Deadlock) | `@Lock(PESSIMISTIC_WRITE)`<br>`@UniqueConstraint`<br>`DataIntegrityViolationException`<br>`TreeSet` | • `SELECT ... FOR UPDATE`로 행 잠금을 걸어 순차 처리<br>• 스냅숏 읽기 한계는 DB 복합 `UNIQUE(member_id, post_id)`로 차단 후 `409 Conflict` 변환<br>• 다중 신청 시 `TreeSet`으로 잠금 순서를 오름차순 통일해 데드락 예방 |
+
+---
+
+### 2. 주요 이론 용어 한 줄 요약
+
+
+* **변경 감지 (Dirty Checking):** `@Transactional` 안에서 조회한 영속 상태 엔티티의 필드 값을 변경하면, 별도의 `save()` 호출 없이도 트랜잭션 커밋 시점에 JPA가 자동으로 `UPDATE` SQL을 실행하는 기능.
+
+
+* **PRG 패턴 (Post-Redirect-Get):** `POST` 요청 처리 후 뷰를 바로 반환하지 않고 `redirect:`로 `GET` 요청을 유도하여, 사용자가 새로고침(F5)을 눌러도 양식이 중복 제출되지 않게 하는 패턴.
+
+* **경쟁 상태 (Race Condition) & 갱신 분실:** 여러 스레드가 동시에 같은 데이터를 읽고 수정할 때, 실행 타이밍에 따라 잔여 정원 검사를 동시에 통과하거나 먼저 반영된 수정 값이 덮어씌워지는 현상.
+
+* **비관적 잠금 vs 낙관적 잠금:** 비관적 잠금(`FOR UPDATE`)은 데이터를 **읽을 때** DB 행을 잠가 후행 요청을 대기시키므로 충돌이 잦은 선착순에 적합하고, 낙관적 잠금(`@Version`)은 **저장할 때** 버전을 비교해 충돌 시 예외를 발생시키므로 충돌이 드문 일반 수정에 적합.
+
+* **스냅숏 읽기 (REPEATABLE READ):** 트랜잭션 내에서 일반 `SELECT`는 트랜잭션 시작 시점의 스냅숏을 조회하므로, 동시에 들어온 동일 회원의 중복 신청을 놓칠 수 있어 DB의 `UNIQUE` 제약이 최종 방어선 역할을 수행.
+```[cite: 371, 373, 380, 381, 384, 390, 392, 393]
+
 ---
 
 
